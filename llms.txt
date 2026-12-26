@@ -1,0 +1,25 @@
+# 叮咚移动端靶场（dingdong-mobile-range）
+
+> 叮咚移动端抓包与反抓包对抗测试靶场：Go 服务端（HTTP h2c 18081 / HTTPS 18443 / mTLS 18444 + WebSocket + gRPC）+ 四端客户端（Flutter、原生 Android、WebView、iOS）。用于验证移动端经叮咚代理抓包、证书安装与反抓包场景。仅限本机授权测试。
+
+## 关键事实
+
+- 仓库：https://github.com/GitHubNull/dingdong-mobile-range
+- 服务端：单二进制 `range-server`（`scripts/build-server.sh`），flags `-host`（默认 0.0.0.0）/`-http-port`/`-https-port`/`-mtls-port`/`-cert-dir`
+- 端点家族：`/api/v1/{health,echo,upload,sse,http2}`、反抓包 `/api/v1/anti/*`、表单/流式/CORS 等；完整目录经 CLI `scenarios` 命令获取
+- 客户端包名：Flutter `com.dingdong.range.dd_mobile_range`、原生 `com.dingdong.range.nativeapp`、WebView `com.dingdong.range.webview`；模拟器访问宿主机用 `10.0.2.2`，USB 可 `adb reverse`
+
+## AI 代理接入（CLI 控制面 / MCP）
+
+- 控制面：`GET /cli/v1/status`、`GET /cli/v1/capabilities`、`POST /cli/v1/invoke`（`{"command","args"}`）；命令：`status`、`health`、`scenarios`、`records`、`records_reset`
+- MCP：`tools/mcp/` 的 `dingdong-mobile-range-mcp`（stdio，协议 2025-06-18）把上述命令暴露为 MCP 工具；`--endpoint` 缺省 `http://127.0.0.1:18081`，token 规则 `--token/--token-file/DINGDONG_CLI_TOKEN(_FILE)`
+- 访问策略：dev 构建默认开、prod 默认关（`-cli on` 或 `DINGDONG_CLI=1`）；非回环须远程开关 + ≥16 字符 token；`/cli/` 前缀路径不记入请求记录
+
+## 文档
+
+- 人类使用教程（Release 资产三格式）：`dingdong-mobile-range-guide-<version>.{md,html,pdf}`，源在 `doc/usage/human/`（快速开始 / 场景与接口手册 / 抓包对抗测试手册）+ `DISCLAIMER.md`
+- AI 开发参考（仓库内，含本机路径，不随发布）：`doc/usage/ai/`、`doc/dev/ai/`
+
+## 合规
+
+仅限已获授权的本机测试。使用即同意 `DISCLAIMER.md`。
