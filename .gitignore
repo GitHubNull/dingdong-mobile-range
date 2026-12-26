@@ -1,0 +1,33 @@
+tmp/*
+!tmp/.gitkeep
+*.log
+.DS_Store
+
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.apk
+*.aab
+*.iml
+.idea/
+.cxx/
+
+# Flutter / Dart
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+**/pubspec.lock
+**/build/
+**/ios/Pods/
+**/ios/.symlinks/
+**/ios/Flutter/Flutter.framework
+**/ios/Flutter/Flutter.podspec
+**/ios/Flutter/ephemeral/
+**/android/.gradle/
+
+# Release signing (never commit)
+*.keystore
+*.jks
+**/key.properties

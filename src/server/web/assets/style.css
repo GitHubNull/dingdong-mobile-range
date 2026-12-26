@@ -1,0 +1,43 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #f2f4f7;
+  color: #1f2937;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+}
+.topbar {
+  background: #fff;
+  border-bottom: 1px solid #e5e7eb;
+  padding: 12px 18px;
+}
+h1 { margin: 0 0 8px; font-size: 19px; }
+h2 { margin: 0 0 10px; font-size: 15px; }
+.meta { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px; color: #4b5563; margin-bottom: 10px; }
+.meta .ua { flex-basis: 100%; }
+code { background: #f3f4f6; padding: 1px 5px; border-radius: 4px; word-break: break-all; }
+.server-bar, .opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+input[type="text"] {
+  padding: 6px 9px; border: 1px solid #d1d5db; border-radius: 6px; min-width: 220px; font-size: 13px;
+}
+.server-bar input { width: 300px; }
+.opts input { min-width: 360px; }
+main { max-width: 1180px; margin: 14px auto; padding: 0 12px 30px; }
+.card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,0.06); }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+button, .inline-btn {
+  padding: 7px 12px; border: 1px solid #d1d5db; background: #f9fafb; border-radius: 6px;
+  cursor: pointer; font-size: 13px; color: #1f2937;
+}
+button:hover, .inline-btn:hover { background: #eef2ff; border-color: #6366f1; }
+button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+button.primary:hover { background: #1d4ed8; }
+.hint { font-size: 12px; color: #6b7280; margin: 8px 0 0; }
+.result-head { display: flex; justify-content: space-between; align-items: center; }
+.result-head h2 { margin: 0; }
+.results { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.item { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; background: #fcfcfd; }
+.item.s-ok { border-left: 4px solid #16a34a; }
+.item.s-err { border-left: 4px solid #dc2626; }
+.item-head { display: flex; flex-wrap: wrap; gap: 14px; font-weight: 600; margin-bottom: 6px; }
+.item pre { margin: 5px 0 0; background: #f6f8fa; padding: 8px; border-radius: 6px; overflow-x: auto; font-size: 12px; max-height: 260px; white-space: pre-wrap; word-break: break-all; }

@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package dd.range.v1;
+
+option go_package = "dingdong-mobile-range/server/gen/rangev1;rangev1";
+
+service Range {
+  rpc Echo(EchoRequest) returns (EchoReply);
+  rpc ServerStream(StreamRequest) returns (stream StreamChunk);
+  rpc ClientStream(stream StreamChunk) returns (StreamSummary);
+  rpc BidiStream(stream StreamChunk) returns (stream StreamChunk);
+}
+
+message EchoRequest {
+  string message = 1;
+  map<string, string> metadata = 2;
+}
+
+message EchoReply {
+  string message = 1;
+  string peer = 2;
+  map<string, string> metadata = 3;
+  int64 received_unix_ms = 4;
+}
+
+message StreamRequest {
+  int32 count = 1;
+  int32 interval_ms = 2;
+  string prefix = 3;
+}
+
+message StreamChunk {
+  int32 seq = 1;
+  string payload = 2;
+  int64 timestamp_unix_ms = 3;
+}
+
+message StreamSummary {
+  int32 received = 1;
+  int64 total_bytes = 2;
+}

@@ -1,0 +1,239 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的版本 tag，如 v0.1.0-beta.1'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: '1.26.x'
+  FLUTTER_VERSION: '3.47.x'
+  NDK_VERSION: '28.2.13676358'
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_TAG: ${{ inputs.tag }}
+          REF_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${DISPATCH_TAG:-$REF_TAG}"
+          SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?(\+([0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*))?$'
+          if ! [[ "$TAG" =~ $SEMVER_RE ]]; then
+            echo "::error::tag '${TAG}' 不符合语义化版本 vX.Y.Z[-PRERELEASE][+BUILD]"
+            exit 1
+          fi
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null \
+              || { echo "::error::dispatch 指定的 tag ${TAG} 不存在"; exit 1; }
+          fi
+          V="${TAG#v}"
+          PR="false"; [[ "$V" == *"-"* ]] && PR="true"
+          {
+            echo "tag=$TAG"
+            echo "version=$V"
+            echo "is_prerelease=$PR"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: 服务端单测 + 黑盒集成测试 + 行数门禁
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+        run: ./scripts/test.sh
+
+  server:
+    needs: [guard, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: 交叉编译并打包五平台服务端
+        env:
+          TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/cross dist
+          for target in linux/amd64 linux/arm64 windows/amd64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            ext=""; [ "$os" = "windows" ] && ext=".exe"
+            pkg="range-server-${TAG}-${os}-${arch}"
+            stage="tmp/stage/${pkg}"
+            mkdir -p "$stage/src/shared"
+            (cd src/server && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -mod=vendor -trimpath -ldflags "-s -w" -o "$OLDPWD/$stage/range-server${ext}" ./cmd/server)
+            cp -r src/shared/certs "$stage/src/shared/certs"
+            cp README.md LICENSE DISCLAIMER.md "$stage/"
+            (cd tmp/stage && zip -qr "$OLDPWD/dist/${pkg}.zip" "$pkg")
+          done
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with: { name: server-bins, path: dist/*.zip, if-no-files-found: error }
+
+  android:
+    needs: [guard, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - name: Android SDK 平台准备
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: 注入 release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}'
+          ANDROID_KEYSTORE_PASSWORD: '${{ secrets.ANDROID_KEYSTORE_PASSWORD }}'
+          ANDROID_KEY_PASSWORD: '${{ secrets.ANDROID_KEY_PASSWORD }}'
+          ANDROID_KEY_ALIAS: '${{ secrets.ANDROID_KEY_ALIAS }}'
+        run: |
+          set -euo pipefail
+          for proj in src/client-native-android src/client-webview-android; do
+            if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+              echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$proj/app/dd-range-release.keystore"
+              printf 'storeFile=dd-range-release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+                "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" > "$proj/key.properties"
+            fi
+          done
+      - name: 构建 Native 与 WebView release APK
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+          TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for pair in "src/client-native-android:native" "src/client-webview-android:webview"; do
+            proj="${pair%%:*}"; name="${pair##*:}"
+            (cd "$proj" && ./gradlew :app:assembleRelease --no-daemon \
+              -PddVersionName="$VERSION" -PddVersionCode="$GITHUB_RUN_NUMBER")
+            cp "$proj/app/build/outputs/apk/release/app-release.apk" \
+              "dist/dd-range-${name}-android-${TAG}.apk"
+          done
+          find "$ANDROID_HOME/build-tools" -name apksigner | head -1 > /tmp/apksigner-path
+          APKSIGNER="$(cat /tmp/apksigner-path)"
+          for apk in dist/*.apk; do "$APKSIGNER" verify "$apk"; done
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with: { name: android-apks, path: dist/*.apk, if-no-files-found: error }
+
+  flutter:
+    needs: [guard, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', channel: stable, cache: true }
+      - name: Android SDK 许可与 NDK
+        run: |
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "ndk;${NDK_VERSION}" > /dev/null
+      - name: 注入 release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: '${{ secrets.ANDROID_KEYSTORE_BASE64 }}'
+          ANDROID_KEYSTORE_PASSWORD: '${{ secrets.ANDROID_KEYSTORE_PASSWORD }}'
+          ANDROID_KEY_PASSWORD: '${{ secrets.ANDROID_KEY_PASSWORD }}'
+          ANDROID_KEY_ALIAS: '${{ secrets.ANDROID_KEY_ALIAS }}'
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > src/client-flutter/android/app/dd-range-release.keystore
+            printf 'storeFile=dd-range-release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEY_ALIAS" "$ANDROID_KEY_PASSWORD" \
+              > src/client-flutter/android/key.properties
+          fi
+      - name: Flutter 检查与 release APK 构建
+        working-directory: src/client-flutter
+        env:
+          VERSION: ${{ needs.guard.outputs.version }}
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release --target-platform android-arm64 \
+            --build-name="$VERSION" --build-number="$GITHUB_RUN_NUMBER"
+      - name: 收集产物
+        env: { TAG: '${{ needs.guard.outputs.tag }}' }
+        run: |
+          mkdir -p dist
+          cp src/client-flutter/build/app/outputs/flutter-apk/app-release.apk \
+            "dist/dd-range-flutter-android-${TAG}.apk"
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with: { name: flutter-apk, path: dist/*.apk, if-no-files-found: error }
+
+  release:
+    needs: [guard, test, server, android, flutter]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, ref: '${{ needs.guard.outputs.tag }}' }
+      - uses: actions/download-artifact@v4
+        with: { pattern: '*', path: dist, merge-multiple: true }
+      - name: 生成 SHA256SUMS 与 Release Notes
+        env:
+          TAG: ${{ needs.guard.outputs.tag }}
+          PRERELEASE: ${{ needs.guard.outputs.is_prerelease }}
+        run: |
+          (cd dist && find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -print0 | xargs -0 sha256sum > SHA256SUMS)
+          {
+            echo "## Dingdong Mobile Range ${TAG}"
+            echo ""
+            if [ "$PRERELEASE" = "true" ]; then echo "> 预览版本（Prerelease），供叮咚抓包联调测试使用。"; echo ""; fi
+            echo "### 产物说明"
+            echo "- \`range-server-*.zip\`：Go 靶场服务端（HTTP :18081 / HTTPS :18443 / mTLS :18444），解压后目录内运行 \`./range-server\` 即可自动找到内置测试证书 \`src/shared/certs\`，也可显式传 \`-cert-dir\`。"
+            echo "- \`dd-range-native-android-*.apk\`：原生 Kotlin (OkHttp) 客户端 release 包。"
+            echo "- \`dd-range-webview-android-*.apk\`：WebView 套壳客户端 release 包（代理跟随系统 http_proxy）。"
+            echo "- \`dd-range-flutter-android-*.apk\`：Flutter 客户端 release 包（arm64）。"
+            echo "- \`SHA256SUMS\`：全部产物 SHA-256 校验值。"
+            echo ""
+            echo "### 说明"
+            echo "- 三个 Android 包均使用同一 release keystore 签名，可相互独立覆盖升级；与本地 debug 签名安装包共存安装需先卸载旧 debug 包。"
+            echo "- 测试 CA \`src/shared/certs/ca.crt\` 仅用于本靶场测试环境，请按需安装到测试设备用户证书区。"
+            echo "- 本工具仅限用于已获授权的安全测试，详见 \`DISCLAIMER.md\` / \`LICENSE\`（AGPL-3.0）。"
+          } > release_notes.md
+      - name: 发布 GitHub Release
+        uses: softprops/action-gh-release@v2
+        env: { GITHUB_TOKEN: '${{ secrets.GITHUB_TOKEN }}' }
+        with:
+          tag_name: '${{ needs.guard.outputs.tag }}'
+          name: 'Dingdong Mobile Range ${{ needs.guard.outputs.tag }}'
+          body_path: release_notes.md
+          files: dist/*
+          prerelease: '${{ needs.guard.outputs.is_prerelease }}'
+          fail_on_unmatched_files: true

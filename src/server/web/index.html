@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>叮咚移动端靶场 H5</title>
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>叮咚移动端靶场 H5</h1>
+    <div class="meta">
+      <span>Origin: <code id="origin"></code></span>
+      <span>协议: <code id="protocol"></code></span>
+      <span class="ua">UA: <code id="ua"></code></span>
+    </div>
+    <div class="server-bar">
+      <label>服务端地址（默认同源）:
+        <input id="baseUrl" type="text" placeholder="http://127.0.0.1:18081">
+      </label>
+      <button data-base="">同源</button>
+      <button data-base="http://127.0.0.1:18081">HTTP :18081</button>
+      <button data-base="https://127.0.0.1:18443">HTTPS :18443</button>
+      <button id="pingBtn" class="primary">连通性检查</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>基础 HTTP(S)</h2>
+      <div class="btns">
+        <button data-req="GET|/api/v1/json?depth=3&items=3">GET JSON</button>
+        <button id="postJsonBtn">POST JSON</button>
+        <button id="echoBtn">POST /echo 自定义报文</button>
+        <button id="formBtn">POST 表单</button>
+        <label class="inline-btn">上传文件<input type="file" id="uploadFile" multiple hidden></label>
+        <button data-req="GET|/api/v1/download?type=bin&size=256">下载二进制</button>
+        <button data-req="GET|/api/v1/download?type=png">下载 PNG</button>
+        <button data-req="GET|/api/v1/gzip?size=64">gzip 压缩</button>
+        <button data-req="GET|/api/v1/deflate?size=64">deflate 压缩</button>
+        <button data-req="GET|/api/v1/large?mb=2">大响应 2MB</button>
+        <button data-req="GET|/api/v1/slow?ms=2000">慢响应 2s</button>
+        <button id="statusBtn">自定义状态码</button>
+        <button data-req="GET|/api/v1/redirect?n=3">302 重定向链</button>
+        <button data-req="GET|/api/v1/cookies/set?name=dd_h5&value=h5cookie123&max_age=600">种 Cookie</button>
+        <button data-req="GET|/api/v1/cookies">读 Cookie</button>
+        <button id="basicBtn">Basic 认证</button>
+        <button id="bearerBtn">Bearer 认证</button>
+        <button id="apikeyBtn">API Key</button>
+        <button id="etagBtn">ETag 缓存/304</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>流式与长连接（SSE / WebSocket）</h2>
+      <div class="btns">
+        <button id="sseToggle" class="primary">开启 SSE</button>
+        <button id="wsEchoBtn">WS Echo 连接</button>
+        <button id="wsSendBtn">发送文本</button>
+        <button id="wsBinBtn">发送二进制帧</button>
+        <button id="wsCloseBtn">关闭 WS</button>
+        <button id="wsChatBtn">WS Chat 加入</button>
+        <button id="wsChatSendBtn">Chat 发言</button>
+        <button id="wsSubBtn">WS 子协议协商</button>
+      </div>
+      <div class="opts">
+        <label>WS 消息 <input id="wsText" value="hello dingdong ws"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>反抓包与服务端可观测对抗</h2>
+      <div class="btns">
+        <button data-req="GET|/api/v1/anti/proxy-check?block=1">proxy-check(block=1) 干净请求</button>
+        <button id="proxySpoofBtn">proxy-check 带 Via/XFF 头</button>
+        <button data-req="GET|/api/v1/anti/ua-check">UA 检测（浏览器默认 UA 预期 403）</button>
+        <button id="signBtn">签名头校验（正确签名）</button>
+        <button id="signBadBtn">签名头校验（错误签名）</button>
+        <button data-req="GET|/api/v1/cors/restricted">受限 CORS 接口</button>
+        <button data-req="GET|/api/v1/http2">HTTP 协议/ALPN 检测</button>
+      </div>
+      <div class="opts">
+        <label>跨源测试 URL（用户可填）
+          <input id="corsUrl" type="text">
+        </label>
+        <button id="corsFetchBtn">fetch 跨源地址测 CORS</button>
+      </div>
+      <p class="hint">提示：签名算法为 hex(sha256(token + "|dd-salt"))，请求头 X-Range-Token / X-Range-Sign。默认跨源地址指向当前 host 的 HTTPS 18443 端口。</p>
+    </section>
+
+    <section class="card">
+      <div class="result-head">
+        <h2>请求结果</h2>
+        <button id="clearBtn">清空</button>
+      </div>
+      <div id="results" class="results"></div>
+    </section>
+  </main>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
