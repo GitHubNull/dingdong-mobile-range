@@ -31,3 +31,6 @@ local.properties
 *.keystore
 *.jks
 **/key.properties
+
+# 文档构建依赖
+node_modules/
