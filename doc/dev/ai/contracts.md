@@ -14,8 +14,8 @@
 | mTLS | `:18444` | TLS 双向认证（`ClientAuth: tls.RequireAndVerifyClientCert`，ClientCAs 为 `ca.crt`），ALPN `h2` + `http/1.1`。承载 REST + WebSocket（用于测试双向 TLS 透传与解密） |
 
 - 绑定地址默认 `0.0.0.0`（便于真机局域网访问），flag `-host` 可改（如 `127.0.0.1`）。
-- flags：`-host`（默认 `0.0.0.0`）、`-http-port`（18081）、`-https-port`（18443）、`-mtls-port`（18444）、`-cert-dir`（默认向上查找包含 `src/shared/certs/ca.crt` 的目录后取其 `src/shared/certs`）。
-- 三个端口全部启用，启动日志打印实际监听地址。
+- flags：`-host`（默认 `0.0.0.0`）、`-http-port`（18081）、`-https-port`（18443）、`-mtls-port`（18444）、`-cert-dir`（默认向上查找包含 `src/shared/certs/ca.crt` 的目录后取其 `src/shared/certs`）；AI CLI 控制面 flags：`-cli auto|on|off`、`-cli-config`、`-cli-token`、`-cli-token-file`、`-cli-remote`（见 §10）。
+- 三个端口全部启用，启动日志打印实际监听地址；`/cli/v1/*` 控制面在 HTTP/HTTPS/mTLS 三个监听器上均可用（与业务端点共享 `httpserver.App` 路由，但绕过 CORS 中间件）。
 - HTTP/2 明文 h2c 注意：`h2c.NewHandler` 不得吞掉 `Upgrade: websocket` 的普通 HTTP/1.1 请求（gorilla/websocket 标准升级流程必须可用）。
 
 ## 2. 证书与材料（位于 `src/shared/certs/`，已生成并提交）
@@ -172,3 +172,117 @@ proto：`src/server/proto/range.proto`（已生成 `src/server/gen/rangev1/`）�
    - Android 两端：`:app:assembleDebug` 构建成功，APK 复制到 `tmp/build/`（APK 本身不入 git）。
    - Flutter：`flutter analyze` + `flutter test` + `flutter build apk --debug` 成功并复制到 `tmp/build/`。
    - iOS 骨架：不要求本机编译，目录与 Swift 接口完整。
+
+## 10. AI 代理 CLI 控制面（v1）
+
+业务端点（`/api/v1/*`、`/ws/*`、gRPC、H5 页面）保持不变；控制面独立挂载于 `/cli/v1/*`，供 AI 代理与本地 CLI 子命令调用。
+
+### 10.1 构建档位与默认开关
+
+- `src/server/internal/buildinfo/buildinfo.go`：`var Mode = "dev"`，`IsProd()` 判断 `Mode == "prod"`；`profile` 字段返回 `"dev"` 或 `"prod"`。
+- 默认启用：`enabled` 缺省值 = `!IsProd()`，即开发构建默认开启、生产构建默认关闭。
+- 生产注入：`scripts/build-server.sh` 与 `.github/workflows/release.yml` 的 `go build` 使用 `-ldflags "… -X dingdong-mobile-range/server/internal/buildinfo.Mode=prod"`；`scripts/dev.sh` / `go run` 保持 `dev`。
+- 生产构建可显式开启：`-cli on` / `DINGDONG_CLI=1` / 配置文件 `enabled: true`。
+
+### 10.2 配置与优先级
+
+- 优先级：**启动参数 > 环境变量 > 配置文件 > 构建默认**。
+- YAML 配置文件（camelCase）：
+
+```yaml
+version: 1
+enabled: true        # 缺省按构建环境（dev=true / prod=false）
+remoteEnabled: false
+remoteToken: ""
+```
+
+- 路径解析：`-cli-config` > 环境变量 `DINGDONG_CLI_CONFIG` > 默认 `<os.UserConfigDir()>/dingdong/mobile-range/cli.yaml`；文件不存在时使用默认值，不要求自动创建。
+- 启动参数：
+  - `-cli auto|on|off`（`auto` 按构建默认；非法值报错 exit 2）
+  - `-cli-config <path>`
+  - `-cli-token <token>`
+  - `-cli-token-file <path>`（读取并去首尾空白）
+  - `-cli-remote`（Go bool flag，支持 `-cli-remote` / `-cli-remote=false`；仅显式出现时覆盖配置文件/环境变量）
+- 环境变量：
+  - `DINGDONG_CLI`：`1`/`0`/`true`/`false`/`on`/`off`（大小写不敏感）
+  - `DINGDONG_CLI_REMOTE`：`1`/`0`
+  - `DINGDONG_CLI_TOKEN`
+  - `DINGDONG_CLI_CONFIG`
+- 校验：
+  - 生效的 `remoteEnabled == true` 且 `token` 去空白后长度 `< 16` → stderr 报错，进程退出码 2；
+  - 显式 `-cli-remote`（为 true）但无有效 token → 同样 stderr 报错 exit 2；
+  - `remoteEnabled == false` 时忽略 token（不校验长度、不用于鉴权）。
+- token 生成：32 字节随机数经 base64url 无填充编码（43 字符）。
+
+### 10.3 访问策略（`/cli/v1/*`）
+
+按以下顺序执行，拒绝也写审计日志：
+
+1. `enabled == false` → `403` JSON：
+   `{"ok":false,"error":{"code":"cli_disabled","message":"CLI 控制面未启用（生产默认关闭；可用 -cli on 或 DINGDONG_CLI=1 显式开启）"}}`
+2. 请求带任意非空 `Origin` 头 → `403` `code=origin_forbidden`；`/cli/v1/*` **不经过** `/api/v1/*` 的 CORS 中间件，任何 `/cli/v1/*` 响应（含拒绝、成功、错误）都不携带 `Access-Control-Allow-Origin`。
+3. 仅用 `r.RemoteAddr` 判定对端是否回环（`net.SplitHostPort` + `net.ParseIP(host).IsLoopback()`），不看 `X-Forwarded-For`。回环（`127.0.0.1`/`::1`）免 token 通过。
+4. 非回环：要求 `remoteEnabled == true` 且 token 去空白长度 ≥ 16：
+   - 未开启远程访问（或 token 无效）→ `403` `code=forbidden`；
+   - 缺少/空 `Authorization` → `401` `{"ok":false,"error":{"code":"unauthorized","message":"..."}}`；
+   - `Authorization: Bearer <token>` 与配置 token 用 `crypto/subtle.ConstantTimeCompare` 比较，不匹配 → `403` `code=forbidden`。
+   - **注意**：`-host` 默认 `0.0.0.0`，因此局域网访问与 Android 模拟器 `10.0.2.2` 都是非回环来源，必须配置 `remoteEnabled` + token；本机 `127.0.0.1` 回环免 token。
+5. 审计日志：每次控制面调用（含拒绝）通过 `log.Printf` 输出结构化键值：
+   `cli_audit command=<cmd> source=local|<remoteIP> ok=<true|false> errorCode=<code|-> durationMs=<n>`；
+   绝不记录 args/body/token。
+
+### 10.4 端点与命令
+
+- `GET /cli/v1/status` → `200`：
+  `{"ok":true,"result":{"name":"dingdong-mobile-range","version":"0.1.0","profile":"dev|prod","cliEnabled":true,"commands":["status","health","scenarios","records","records_reset"]}}`
+- `POST /cli/v1/invoke`：
+  - 请求体：`{"command":"<name>","args":{...}}`，`args` 省略/null 视为 `{}`。
+  - 成功：`200 {"ok":true,"result":...}`。
+  - 未知命令：`404 {"ok":false,"error":{"code":"unknown_command","message":"..."}}`。
+  - 参数/执行错误：`400 {"ok":false,"error":{"code":"bad_request","message":"..."}}` 或 `422 {"ok":false,"error":{"code":"command_failed","message":"..."}}`。
+  - 命令集：
+    - `status`：与 `GET /cli/v1/status` 的 `result` 相同。
+    - `health`：复用 `GET /api/v1/health` 逻辑，`result` 为同结构 `{"ok":true,"service":"dingdong-mobile-range","version":"0.1.0","time":"<RFC3339>"}`。
+    - `scenarios`：复用 `GET /api/v1/scenarios` 目录，`result` 为 `{"ok":true,"scenarios":[...]}`（与业务目录一致）。
+    - `records`：可选 `args.limit`（非负整数，取最近 N 条）；`result` 为 `{"count":<返回条数>,"total":<环内条数>,"capacity":200,"records":[{method,path,status,durationMs,timestamp},...]}`。
+    - `records_reset`：清空记录环，`result` 为 `{"cleared":<清空条数>,"count":0}`。
+- 内存请求记录环：容量 200，中间件记录非 `/cli/*` 的 HTTP 业务请求摘要 `{method,path,status,durationMs,timestamp}`（不记请求体/敏感头）；`/cli/*` 调用本身不进入记录环。
+
+### 10.5 同二进制 CLI 客户端
+
+- 入口：`src/server/cmd/server/main.go` 在 `flag.Parse()` 前检测 `os.Args[1]`；若为下列已知子命令则进入 CLI 客户端模式并退出，不启动服务端；否则照旧解析服务端 flags 并启动。
+- 子命令：
+  - `doctor`：发现（`/api/v1/health` 服务名）、连通、鉴权（`/cli/v1/status`）、版本一致性自检。
+  - `info`：汇总 `status` + `health` + `scenarios`（`scenarios` 为 `{count,categories,ids}` 摘要）。
+  - `status`：`GET /cli/v1/status`。
+  - `scenarios`：调用 `invoke scenarios`。
+  - `records [--limit n]`：调用 `invoke records`。
+  - `records_reset`：调用 `invoke records_reset`。
+  - `request <METHOD> <path> [--json '<json>'|--data '<raw>'|--data @file]`：直接对靶场业务路径发 HTTP 请求联调（不携带 CLI token；`--json` 校验合法 JSON 并设 `Content-Type: application/json`；`--data @-` 读 stdin）。
+  - `invoke <command> [--args '<json>'|--args @file|-]`：调用 `POST /cli/v1/invoke`；stdin `-` 读取 JSON 对象。
+  - `token`：离线生成 32 字节随机 token（base64url 无填充），输出 `{"ok":true,"token":"..."}`。
+  - `help`：输出 JSON 帮助（子命令、全局参数、环境变量、示例）。
+- 全局参数：`--endpoint/-e`、`--token`、`--token-file`、`--pretty`、`--timeout-ms`（默认 `15000`）、`--ca <pem>`、`--insecure`、`--client-cert <pem>`、`--client-key <pem>`（mTLS）。Go flag 单/双横线均可；支持参数与位置参数交错。
+- 环境变量：`DINGDONG_CLI_ENDPOINT`、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_TOKEN_FILE`；默认 endpoint 为 `http://127.0.0.1:18081`。优先级：命令行 > 环境变量 > 默认。
+- token 解析优先级：`--token` > `--token-file` > `DINGDONG_CLI_TOKEN` > `DINGDONG_CLI_TOKEN_FILE`；仅对 `/cli/v1/*` 请求附加 `Authorization: Bearer <token>`，不写入日志、URL、输出，也不发送给 `/api/v1/*` 业务请求。
+- 输出与退出码：
+  - 成功：stdout 单个 JSON（默认紧凑，`--pretty` 缩进 2 空格）；失败：stderr `{"ok":false,"error":{"code":"...","message":"..."}}`。
+  - 退出码：`0` 成功；`1` 服务端或命令错误（含 `command_failed`、5xx、版本不一致）；`2` 参数错误或未知命令（含服务端 `bad_request` / `unknown_command`）；`3` 鉴权或远程拒绝（`unauthorized` / `forbidden` / `origin_forbidden` / `cli_disabled`）；`4` 连接、发现或超时（`connection_failed` / `timeout`）。
+- 示例：
+
+```bash
+range-server status --endpoint http://127.0.0.1:18081
+range-server doctor --endpoint https://127.0.0.1:18443 --ca src/shared/certs/ca.crt
+range-server status --endpoint https://127.0.0.1:18444 \
+  --ca src/shared/certs/ca.crt --client-cert src/shared/certs/client.crt --client-key src/shared/certs/client.key
+range-server info
+range-server invoke health
+range-server records --limit 20
+range-server records_reset
+range-server request GET /api/v1/health
+range-server request POST /api/v1/echo --json '{"hello":"dd"}'
+range-server token
+# 远程（局域网 / 10.0.2.2）：
+range-server -host 0.0.0.0 -cli-remote -cli-token <remote-token>
+range-server status --endpoint http://192.168.1.10:18081 --token <remote-token>
+```

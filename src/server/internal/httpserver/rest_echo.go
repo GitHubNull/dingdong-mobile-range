@@ -10,13 +10,17 @@ import (
 	"time"
 )
 
-func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+func healthPayload() map[string]any {
+	return map[string]any{
 		"ok":      true,
 		"service": serviceName,
 		"version": serviceVersion,
 		"time":    time.Now().UTC().Format(time.RFC3339),
-	})
+	}
+}
+
+func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, healthPayload())
 }
 
 type scenario struct {
@@ -31,7 +35,11 @@ type scenario struct {
 }
 
 func (a *App) handleScenarios(w http.ResponseWriter, r *http.Request) {
-	items := []scenario{
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scenarios": scenarioCatalog()})
+}
+
+func scenarioCatalog() []scenario {
+	return []scenario{
 		{"health", "基础HTTP", "健康检查", "GET", "/api/v1/health", "http", "明文直接可见", "返回服务版本与 RFC3339 时间"},
 		{"echo", "基础HTTP", "任意方法回显", "POST", "/api/v1/echo", "http", "明文直接可见", "回显 header/query/body/SHA256/TLS 信息，用于比对改包"},
 		{"json", "基础HTTP", "确定性嵌套 JSON", "GET", "/api/v1/json?depth=2&items=5", "http", "明文直接可见", "含中文、emoji、浮点、布尔、null"},
@@ -69,7 +77,6 @@ func (a *App) handleScenarios(w http.ResponseWriter, r *http.Request) {
 		{"cors_restrict", "CORS", "受限跨域", "GET", "/api/v1/cors/restricted", "http", "ACAO: https://allowed.example", "测试跨源拦截"},
 		{"h5", "H5", "H5 测试面板", "GET", "/", "http", "HTML/JS/CSS 静态资源", "内嵌页面与相对路径资源缓存"},
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "scenarios": items})
 }
 
 func (a *App) handleEcho(w http.ResponseWriter, r *http.Request) {
