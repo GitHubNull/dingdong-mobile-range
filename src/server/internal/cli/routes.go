@@ -329,6 +329,8 @@ func auditCommandForPath(path string) string {
 		return "status"
 	case "/cli/v1/invoke":
 		return "invoke"
+	case "/cli/v1/capabilities":
+		return "capabilities"
 	default:
 		return "unknown"
 	}

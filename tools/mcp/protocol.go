@@ -108,6 +108,12 @@ func (s *server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		return nil, &rpcError{codeInvalidParams, "unknown tool: " + p.Name}
 	}
 	result, callErr := s.bridge.invoke(ctx, entry.CommandName, p.Arguments)
+	if callErr != nil && (callErr.Code == "connection_failed" || callErr.Code == "timeout") {
+		// 后端可能已重启并换了命令集：清工具缓存，下次 tools/list 重新拉取
+		s.mu.Lock()
+		s.loaded = false
+		s.mu.Unlock()
+	}
 	if callErr != nil {
 		return map[string]any{
 			"content": []map[string]any{{"type": "text", "text": callErr.Error()}},

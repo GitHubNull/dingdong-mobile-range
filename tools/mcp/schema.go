@@ -83,6 +83,18 @@ func buildTool(command map[string]any) *toolEntry {
 	if trimmed := strings.TrimSpace(example); trimmed != "" {
 		description.WriteString(" 参数示例: " + trimmed)
 	}
+	inputSchema := deriveInputSchema(example)
+	if raw, ok := command["argsRequired"].([]any); ok && len(raw) > 0 {
+		required := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if name, ok := item.(string); ok {
+				required = append(required, name)
+			}
+		}
+		if len(required) > 0 {
+			inputSchema["required"] = required
+		}
+	}
 	toolName := sanitizeToolName(name)
 	return &toolEntry{
 		ToolName:    toolName,
@@ -91,7 +103,7 @@ func buildTool(command map[string]any) *toolEntry {
 		Definition: map[string]any{
 			"name":        toolName,
 			"description": description.String(),
-			"inputSchema": deriveInputSchema(example),
+			"inputSchema": inputSchema,
 		},
 	}
 }

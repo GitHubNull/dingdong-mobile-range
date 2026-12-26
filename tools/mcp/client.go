@@ -67,10 +67,14 @@ func normalizeEndpoint(raw string) (string, bool, *mcpError) {
 	if u.Host == "" || u.Hostname() == "" {
 		return "", false, usageError("invalid_endpoint", "endpoint must include a host")
 	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return "", false, usageError("invalid_endpoint", "endpoint must not include a query string or fragment")
+	}
 	return trimmed, isLoopbackHost(u.Hostname()), nil
 }
 
-// resolveToken: --token > --token-file > DINGDONG_CLI_TOKEN > DINGDONG_CLI_TOKEN_FILE.
+// resolveToken: --token > --token-file > DINGDONG_RANGE_CLI_TOKEN > DINGDONG_RANGE_CLI_TOKEN_FILE
+// > DINGDONG_CLI_TOKEN > DINGDONG_CLI_TOKEN_FILE（共享环境变量仅作 token 兜底）。
 func resolveToken(o *Options) (string, *mcpError) {
 	if token := strings.TrimSpace(o.Token); token != "" {
 		return cleanToken(token)
@@ -80,12 +84,17 @@ func resolveToken(o *Options) (string, *mcpError) {
 		if err != nil {
 			return "", usageError("token_file_error", fmt.Sprintf("failed to read token file: %v", err))
 		}
+		if strings.TrimSpace(string(data)) == "" {
+			return "", usageError("token_file_error", fmt.Sprintf("token file is empty: %s", o.TokenFile))
+		}
 		return cleanToken(string(data))
 	}
-	if token := strings.TrimSpace(os.Getenv("DINGDONG_CLI_TOKEN")); token != "" {
-		return cleanToken(token)
+	for _, key := range []string{"DINGDONG_RANGE_CLI_TOKEN", "DINGDONG_CLI_TOKEN"} {
+		if token := strings.TrimSpace(os.Getenv(key)); token != "" {
+			return cleanToken(token)
+		}
 	}
-	if path := strings.TrimSpace(os.Getenv("DINGDONG_CLI_TOKEN_FILE")); path != "" {
+	if path := strings.TrimSpace(firstEnv("DINGDONG_RANGE_CLI_TOKEN_FILE", "DINGDONG_CLI_TOKEN_FILE")); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return "", usageError("token_file_error", fmt.Sprintf("failed to read token file: %v", err))
@@ -93,6 +102,15 @@ func resolveToken(o *Options) (string, *mcpError) {
 		return cleanToken(string(data))
 	}
 	return "", nil
+}
+
+func firstEnv(keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 func cleanToken(raw string) (string, *mcpError) {
@@ -116,7 +134,8 @@ func resolveTransport(o *Options) (*Transport, *mcpError) {
 	}
 	endpoint := strings.TrimSpace(o.Endpoint)
 	if endpoint == "" {
-		endpoint = strings.TrimSpace(os.Getenv("DINGDONG_CLI_ENDPOINT"))
+		// 不用桌面端共享的 DINGDONG_CLI_ENDPOINT，避免误连桌面控制面
+		endpoint = strings.TrimSpace(os.Getenv("DINGDONG_RANGE_CLI_ENDPOINT"))
 	}
 	if endpoint == "" {
 		endpoint = defaultEndpoint
