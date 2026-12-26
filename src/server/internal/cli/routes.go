@@ -29,6 +29,15 @@ func (e *CommandError) Error() string { return e.Message }
 // CommandFunc executes one invoke command with decoded args.
 type CommandFunc func(args map[string]any) (any, *CommandError)
 
+// Capability describes one invoke command for AI agent / MCP discovery.
+type Capability struct {
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Summary     string `json:"summary"`
+	ArgsExample string `json:"argsExample"`
+	LocalOnly   bool   `json:"localOnly"`
+}
+
 // ServerOptions configures the CLI control-plane HTTP handler.
 type ServerOptions struct {
 	Name     string
@@ -36,7 +45,9 @@ type ServerOptions struct {
 	Profile  string
 	Records  *RecordRing
 	Commands map[string]CommandFunc
-	Logger   *log.Logger
+	// Catalog describes extra Commands entries for /cli/v1/capabilities.
+	Catalog []Capability
+	Logger  *log.Logger
 }
 
 // Server serves GET /cli/v1/status and POST /cli/v1/invoke.
@@ -48,6 +59,7 @@ type Server struct {
 	records      *RecordRing
 	commands     map[string]CommandFunc
 	commandOrder []string
+	catalog      []Capability
 	logger       *log.Logger
 }
 
@@ -105,7 +117,34 @@ func NewServer(cfg Config, opts ServerOptions) *Server {
 	}
 	sort.Strings(extras)
 	s.commandOrder = append(s.commandOrder, extras...)
+	s.catalog = append(builtinCatalog(), opts.Catalog...)
 	return s
+}
+
+// builtinCatalog describes the built-in commands for /cli/v1/capabilities.
+func builtinCatalog() []Capability {
+	return []Capability{
+		{Name: "status", Category: "core", Summary: "服务状态与命令清单", ArgsExample: "{}"},
+		{Name: "records", Category: "records", Summary: "请求记录（检查台）", ArgsExample: "{\"limit\":50}"},
+		{Name: "records_reset", Category: "records", Summary: "清空请求记录", ArgsExample: "{}"},
+	}
+}
+
+// capabilitiesResult is the GET /cli/v1/capabilities payload (AI agent / MCP discovery).
+func (s *Server) capabilitiesResult() map[string]any {
+	commands := make([]Capability, 0, len(s.catalog))
+	seen := map[string]bool{}
+	for _, entry := range s.catalog {
+		if seen[entry.Name] {
+			continue
+		}
+		if _, ok := s.commands[entry.Name]; !ok {
+			continue
+		}
+		seen[entry.Name] = true
+		commands = append(commands, entry)
+	}
+	return map[string]any{"version": 1, "commands": commands}
 }
 
 // Records returns the shared record ring.
@@ -205,6 +244,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeCLIJSON(w, http.StatusOK, map[string]any{"ok": true, "result": s.statusResult()})
+		s.audit(command, source, true, "", start)
+	case "/cli/v1/capabilities":
+		command = "capabilities"
+		if r.Method != http.MethodGet {
+			s.audit(command, source, false, "bad_request", start)
+			writeCLIError(w, http.StatusMethodNotAllowed, "bad_request", "仅支持 GET /cli/v1/capabilities")
+			return
+		}
+		writeCLIJSON(w, http.StatusOK, map[string]any{"ok": true, "result": s.capabilitiesResult()})
 		s.audit(command, source, true, "", start)
 	case "/cli/v1/invoke":
 		command = "invoke"
