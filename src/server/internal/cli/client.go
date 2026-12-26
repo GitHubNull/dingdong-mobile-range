@@ -47,6 +47,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
+	args = NormalizeArgs(args)
 	if len(args) == 0 {
 		return fail(stderr, false, 2, "bad_request", "缺少子命令")
 	}

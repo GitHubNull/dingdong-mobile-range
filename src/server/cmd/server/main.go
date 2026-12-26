@@ -23,7 +23,7 @@ import (
 
 func main() {
 	args := os.Args[1:]
-	if len(args) > 0 && cli.IsSubcommand(args[0]) {
+	if cli.IsCLIInvocation(args) {
 		os.Exit(cli.Run(args, os.Stdin, os.Stdout, os.Stderr))
 	}
 
