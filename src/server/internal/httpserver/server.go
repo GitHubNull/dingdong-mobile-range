@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"dingdong-mobile-range/server/internal/buildinfo"
+	"dingdong-mobile-range/server/internal/cli"
 	"dingdong-mobile-range/server/internal/wssrv"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
@@ -18,14 +20,43 @@ import (
 
 // App holds per-listener handler state.
 type App struct {
-	isMTLS bool
-	mux    *http.ServeMux
+	isMTLS    bool
+	mux       *http.ServeMux
+	cliServer *cli.Server
+	records   *cli.RecordRing
+}
+
+// AppOptions injects optional CLI control-plane config and shared record ring.
+type AppOptions struct {
+	CLIConfig *cli.Config
+	Records   *cli.RecordRing
 }
 
 // NewApp builds a REST + WS + H5 handler. isMTLS marks the mutual-TLS listener.
 func NewApp(isMTLS bool) *App {
-	a := &App{isMTLS: isMTLS, mux: http.NewServeMux()}
+	return NewAppWithOptions(isMTLS, AppOptions{})
+}
+
+// NewAppWithOptions builds an App with explicit CLI config / shared records.
+func NewAppWithOptions(isMTLS bool, opts AppOptions) *App {
+	cfg := cli.Config{
+		Enabled:       !buildinfo.IsProd(),
+		RemoteEnabled: false,
+		Profile:       buildinfo.Profile(),
+	}
+	if opts.CLIConfig != nil {
+		cfg = *opts.CLIConfig
+		if cfg.Profile == "" {
+			cfg.Profile = buildinfo.Profile()
+		}
+	}
+	records := opts.Records
+	if records == nil {
+		records = cli.NewRecordRing(cli.DefaultRecordCapacity)
+	}
+	a := &App{isMTLS: isMTLS, mux: http.NewServeMux(), records: records}
 	a.registerRoutes()
+	a.cliServer = newCLIServer(cfg, records)
 	return a
 }
 
@@ -69,9 +100,17 @@ func (a *App) registerRoutes() {
 	a.registerWebRoutes(m)
 }
 
-// Handler returns the full HTTP handler wrapped with CORS middleware.
+// Handler returns the full HTTP handler: CLI control plane bypasses CORS/records,
+// business routes go through records middleware + CORS middleware + mux.
 func (a *App) Handler() http.Handler {
-	return a.corsMiddleware(a.mux)
+	business := a.recordsMiddleware(a.corsMiddleware(a.mux))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/cli/") {
+			a.cliServer.ServeHTTP(w, r)
+			return
+		}
+		business.ServeHTTP(w, r)
+	})
 }
 
 func (a *App) corsMiddleware(next http.Handler) http.Handler {

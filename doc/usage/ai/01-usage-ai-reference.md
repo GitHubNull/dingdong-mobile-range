@@ -12,9 +12,10 @@
   ./tmp/build/range-server -host 0.0.0.0 > tmp/server.log 2>&1 &
   ```
   或开发态 `./scripts/dev.sh`（内部 `go run -mod=vendor`）。
-- flags：`-host`（默认 `0.0.0.0`）、`-http-port`（18081）、`-https-port`（18443）、`-mtls-port`（18444）、`-cert-dir`（默认自动向上找 `src/shared/certs`）。
+- flags：`-host`（默认 `0.0.0.0`）、`-http-port`（18081）、`-https-port`（18443）、`-mtls-port`（18444）、`-cert-dir`（默认自动向上找 `src/shared/certs`）；CLI 控制面 flags 见 §5。
 - 后台启动后检查端口与二进制 mtime（防旧进程假验证）：
   `ss -ltnp | grep -E '18081|18443|18444'`，用 `kill <pid>` 收尾，禁止 `pkill -f`。
+- 开发态（`./scripts/dev.sh` / `go run`）默认开启 CLI 控制面；`./scripts/build-server.sh` 与 CI 发版构建注入 `prod` 档位，默认关闭 CLI 控制面（可用 `-cli on` 或 `DINGDONG_CLI=1` 显式开启）。
 
 ## 2. 客户端产物与包名
 
@@ -59,3 +60,72 @@ curl -k -x http://127.0.0.1:8080 https://127.0.0.1:18443/api/v1/http2
 | WebView 默认（SSL 错误开关关） | WebView 取消加载，日志提示 handler.cancel | 打开「允许 SSL 错误」后应能加载且被抓 |
 | mTLS 无客户端证书直连 :18444 | 握手失败 | 若成功说明 mTLS 配置失效（缺陷） |
 | `proxy-check?block=1` 带 `Via` 头 | 403 `PROXY_DETECTED` | 若 200 说明代理剥掉了 Via 或请求绕过代理直连 |
+
+## 5. AI 代理 CLI 控制面（同一 `range-server` 二进制）
+
+服务端提供控制面 `GET /cli/v1/status`、`POST /cli/v1/invoke`，同一二进制也可直接当 CLI 客户端使用（首个参数为已知子命令时不启动服务）。精确契约见 `doc/dev/ai/contracts.md` §10。
+
+### 5.1 控制面访问规则（本机免 token，远程必须 token）
+
+- 回环来源（`127.0.0.1` / `::1`）调用 `/cli/v1/*` 免 token。
+- **`-host` 默认 `0.0.0.0`**：通过局域网 IP 或 Android 模拟器 `10.0.2.2` 访问都是非回环来源，必须同时：
+  1. 服务端开启远程访问并提供有效 token（去空白至少 16 字符）：`-cli-remote -cli-token "$TOKEN"`（或 env/配置）；
+  2. 请求带 `Authorization: Bearer <token>`。
+  否则：缺 Authorization 返回 `401 unauthorized`；token 错、远程未开启或配置无效返回 `403 forbidden`。
+- 任何带非空 `Origin` 头的 `/cli/v1/*` 请求返回 `403 origin_forbidden`，且控制面响应不携带 CORS 头。
+- prod 构建默认关闭控制面：关闭时 `/cli/v1/*` 返回 `403 cli_disabled`（业务 `/api/v1/*` 等仍正常）；可用 `-cli on` / `DINGDONG_CLI=1` / 配置文件 `enabled: true` 开启。
+- 远程开启但 token 无效（或显式 `-cli-remote` 无有效 token）时服务端启动失败：stderr 报错并退出码 2。
+
+配置示例（`<os.UserConfigDir()>/dingdong/mobile-range/cli.yaml`，也可用 `-cli-config` / `DINGDONG_CLI_CONFIG` 指定）：
+
+```yaml
+version: 1
+enabled: true
+remoteEnabled: true
+remoteToken: "替换为至少16字符的token"
+```
+
+优先级：启动参数 > 环境变量 > 配置文件 > 构建默认。
+参数：`-cli auto|on|off`、`-cli-config`、`-cli-token`、`-cli-token-file`、`-cli-remote`（`-cli-remote=false` 关闭）。
+环境变量：`DINGDONG_CLI=1|0|true|false|on|off`、`DINGDONG_CLI_REMOTE=1|0`、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_CONFIG`。
+
+### 5.2 CLI 子命令示例
+
+```bash
+# 生成远程 token（32 字节 base64url 无填充）
+TOKEN=$(./tmp/build/range-server token | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+
+# 本机开发态（默认 127.0.0.1:18081）
+./tmp/build/range-server status
+./tmp/build/range-server doctor
+./tmp/build/range-server info
+./tmp/build/range-server invoke health
+./tmp/build/range-server invoke scenarios
+./tmp/build/range-server invoke records --args '{"limit":5}'
+./tmp/build/range-server records --limit 5
+./tmp/build/range-server records_reset
+./tmp/build/range-server request GET /api/v1/health
+./tmp/build/range-server request POST /api/v1/echo --json '{"hello":"dd"}'
+./tmp/build/range-server request POST /api/v1/form --data @form.txt
+
+# HTTPS / mTLS（自定义 CA、客户端证书）
+./tmp/build/range-server status --endpoint https://127.0.0.1:18443 --ca src/shared/certs/ca.crt
+./tmp/build/range-server status --endpoint https://127.0.0.1:18444 \
+  --ca src/shared/certs/ca.crt --client-cert src/shared/certs/client.crt --client-key src/shared/certs/client.key
+# 自签/未知证书调试可加 --insecure
+
+# 远程（例如局域网 IP / Android 模拟器 10.0.2.2）
+./tmp/build/range-server -host 0.0.0.0 -cli-remote -cli-token "$TOKEN" &
+./tmp/build/range-server status --endpoint http://192.168.31.94:18081 --token "$TOKEN"
+./tmp/build/range-server doctor -e http://10.0.2.2:18081 --token "$TOKEN"
+# 或使用环境变量 DINGDONG_CLI_ENDPOINT / DINGDONG_CLI_TOKEN / DINGDONG_CLI_TOKEN_FILE
+```
+
+全局参数：`--endpoint/-e`、`--token`、`--token-file`、`--pretty`、`--timeout-ms`（默认 15000）、`--ca`、`--insecure`、`--client-cert`、`--client-key`；默认 endpoint 为 `http://127.0.0.1:18081`。`invoke` 的 `--args` 支持字面 JSON、`@file`、`-`（stdin）。
+
+输出/退出码：成功 stdout 单个 JSON（默认紧凑，`--pretty` 缩进）；失败 stderr JSON `{"ok":false,"error":{"code":"...","message":"..."}}`；退出码 `0` 成功、`1` 服务端/命令错误、`2` 参数或未知命令、`3` 鉴权/远程拒绝、`4` 连接/发现/超时。token 不进日志、URL、输出。
+
+### 5.3 请求记录与审计
+
+- 服务端中间件维护容量 200 的内存记录环，记录非 `/cli/*` 的业务 HTTP 请求摘要 `{method,path,status,durationMs,timestamp}`（不含请求体/敏感头）；用 `records` 查看、`records_reset` 清空。
+- 每次控制面调用（含拒绝）日志输出 `cli_audit command=... source=local|<remoteIP> ok=... errorCode=... durationMs=...`，不记录 args/body/token。

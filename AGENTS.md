@@ -18,6 +18,8 @@
 ```
 src/
   server/                  # Go 服务端（module dingdong-mobile-range/server）
+    internal/cli/          # AI 代理 CLI 控制面（config/auth/routes/records/client）与同二进制 CLI 客户端
+    internal/buildinfo/    # 构建档位（Mode=dev|prod，发版 ldflags 注入 prod）
   client-native-android/   # 原生 Android（Kotlin + OkHttp，applicationId com.dingdong.range.nativeapp）
   client-native-ios/       # iOS 原生预留骨架（SPM Package.swift + Sources/DDRangeCore + Tests/DDRangeCoreTests）
   client-webview-android/  # H5 套壳（原生 WebView，applicationId com.dingdong.range.webview）
@@ -84,8 +86,39 @@ make test            # gofmt/vet/go test + test/ 外部黑盒集成测试 + ≤5
 - 接口契约（AI 权威）：`doc/dev/ai/contracts.md`
 - AI 架构速览：`doc/dev/ai/01-architecture.md`
 - AI 维护指南：`doc/dev/ai/02-maintenance-ai.md`
+- AI 代理使用速查（含 CLI 命令示例）：`doc/usage/ai/01-usage-ai-reference.md`
 - 人类使用教程：`doc/usage/human/01-快速开始.md`（后续 02、03）
 - 人类开发维护教程：`doc/dev/human/01-架构与仓库导览.md`（后续 02、03、04）
+
+## 8. AI 代理 CLI 控制面（v1）
+
+服务端二进制 `range-server` 同时提供 HTTP 控制面与 CLI 子命令，供 AI 代理在本机或已授权网络内调用靶场能力（仅控制面，不改变业务端点 `/api/v1/*`、`/ws/*`、gRPC、H5）：
+
+- 控制面端点：`GET /cli/v1/status`、`POST /cli/v1/invoke`（命令：`status`、`health`、`scenarios`、`records`、`records_reset`）。`/cli/v1/*` 不经过 `/api/v1/*` 的 CORS 中间件，响应不携带 `Access-Control-Allow-Origin`；任何带非空 `Origin` 的请求返回 403 `origin_forbidden`。
+- 默认开关：构建档位由 `internal/buildinfo.Mode` 决定（`dev` 默认启用，`prod` 默认关闭）；`scripts/build-server.sh` 与 `.github/workflows/release.yml` 的 `go build -ldflags` 注入 `-X dingdong-mobile-range/server/internal/buildinfo.Mode=prod`，`scripts/dev.sh` / `go run` 保持 `dev`。生产构建可用 `-cli on` 或 `DINGDONG_CLI=1` 显式开启。
+- 配置优先级：启动参数 > 环境变量 > 配置文件 > 构建默认。YAML（camelCase）字段 `version: 1`、`enabled`、`remoteEnabled`、`remoteToken`；路径 `-cli-config` > `DINGDONG_CLI_CONFIG` > `<os.UserConfigDir()>/dingdong/mobile-range/cli.yaml`（缺文件用默认，不自动创建）。
+- 参数：`-cli auto|on|off`、`-cli-config`、`-cli-token`、`-cli-token-file`、`-cli-remote`（Go bool flag，支持 `-cli-remote=false`）；环境变量 `DINGDONG_CLI`（1/0/true/false/on/off）、`DINGDONG_CLI_REMOTE`（1/0）、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_CONFIG`。
+- 远程访问安全红线：`-host` 默认 `0.0.0.0`，局域网与 Android 模拟器 `10.0.2.2` 都是非回环来源；非回环调用 `/cli/v1/*` 必须同时 `remoteEnabled=true` 且配置去空白后 ≥16 字符的 token，并带 `Authorization: Bearer <token>`（常量时间比较）。回环 `127.0.0.1`/`::1` 免 token。仅按 `r.RemoteAddr` 判定对端，不信任 `X-Forwarded-For`。`remoteEnabled=true` 但 token 无效（或显式 `-cli-remote` 无有效 token）启动即 stderr 报错并退出码 2；`remoteEnabled=false` 时忽略 token。
+- 审计：每次控制面调用（含拒绝）输出 `cli_audit command=... source=local|<remoteIP> ok=... errorCode=... durationMs=...`，不记录 args/body/token。
+- 内存请求记录环（容量 200）：中间件记录非 `/cli/*` 的业务 HTTP 请求 `{method,path,status,durationMs,timestamp}`（不含请求体/敏感头），由 `records` / `records_reset` 命令读取与清空。
+- 同二进制 CLI 客户端：首个参数为 `doctor|info|status|scenarios|records|records_reset|request|invoke|token|help` 时进入客户端模式并退出，不再启动服务。全局参数：`--endpoint/-e`、`--token`、`--token-file`、`--pretty`、`--timeout-ms`（默认 15000）、`--ca`、`--insecure`、`--client-cert`、`--client-key`；环境变量 `DINGDONG_CLI_ENDPOINT`、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_TOKEN_FILE`；默认 endpoint `http://127.0.0.1:18081`。
+- 输出与退出码：成功 stdout 单个 JSON（默认紧凑，`--pretty` 缩进）；失败 stderr `{"ok":false,"error":{"code":"...","message":"..."}}`；退出码 0 成功 / 1 服务端或命令错误 / 2 参数或未知命令 / 3 鉴权或远程拒绝 / 4 连接·发现·超时。token 不进日志、URL 与业务请求输出。
+
+示例：
+
+```bash
+./tmp/build/range-server status --endpoint http://127.0.0.1:18081
+./tmp/build/range-server doctor --endpoint https://127.0.0.1:18443 --ca src/shared/certs/ca.crt
+./tmp/build/range-server request GET /api/v1/health
+./tmp/build/range-server invoke scenarios --args '{}'
+./tmp/build/range-server token
+# 远程（如局域网/模拟器 10.0.2.2）需显式开启并携带 token：
+TOKEN=$(./tmp/build/range-server token | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+./tmp/build/range-server -host 0.0.0.0 -cli-remote -cli-token "$TOKEN"
+./tmp/build/range-server status --endpoint http://192.168.1.10:18081 --token "$TOKEN"
+```
+
+详细字段契约见 `doc/dev/ai/contracts.md`。
 
 ## CI 构建与发版
 

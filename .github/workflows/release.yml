@@ -92,7 +92,7 @@ jobs:
             stage="tmp/stage/${pkg}"
             mkdir -p "$stage/src/shared"
             (cd src/server && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-              go build -mod=vendor -trimpath -ldflags "-s -w" -o "$OLDPWD/$stage/range-server${ext}" ./cmd/server)
+              go build -mod=vendor -trimpath -ldflags "-s -w -X dingdong-mobile-range/server/internal/buildinfo.Mode=prod" -o "$OLDPWD/$stage/range-server${ext}" ./cmd/server)
             cp -r src/shared/certs "$stage/src/shared/certs"
             cp README.md LICENSE DISCLAIMER.md "$stage/"
             (cd tmp/stage && zip -qr "$OLDPWD/dist/${pkg}.zip" "$pkg")

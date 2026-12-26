@@ -2,7 +2,7 @@
 
 专门用来测试 **[叮咚（Dingdong）](https://github.com/GitHubNull/rustDingdong)** 等 HTTP(S) 抓包代理对「移动端客户端 × 服务端」组合的抓包能力与暴露缺陷的独立配套靶场。
 
-- **服务端**：Go 编写（单二进制、内嵌 H5 面板、`vendor/` 离线可构建），覆盖基础 HTTP(S)、WebSocket、gRPC、SSE、HTTP/2(h2c/TLS) 与反抓包对抗场景。
+- **服务端**：Go 编写（单二进制、内嵌 H5 面板、`vendor/` 离线可构建），覆盖基础 HTTP(S)、WebSocket、gRPC、SSE、HTTP/2(h2c/TLS) 与反抓包对抗场景；内置 **AI 代理 CLI 控制面**（`/cli/v1/*` + 同二进制 CLI 子命令），支持本机免 token 与远程 token 鉴权。
 - **移动客户端**：同一套测试场景用三种技术栈各实现一遍，并内置**代理策略、证书信任策略（含证书绑定）、mTLS、忽略 SSL 错误**等开关，方便逐项对照「哪些能抓到、哪些抓不到、为什么」：
   1. **原生客户端**：Android（Kotlin + OkHttp）；预留了 iOS 原生骨架目录与 Swift 接口协议，后续可扩展。
   2. **H5 套壳客户端**：原生 Android WebView 加载服务端 H5 页面，带 SSL 错误放行、混合内容放行、WebView 与 OkHttp 对比请求。
@@ -70,10 +70,37 @@ tmp/                       # 临时产物、二进制与日志（不入 git）
 ## 常用命令
 
 - `make dev`：启动服务端（默认端口 18081 / 18443 / 18444）
-- `make build-server`：交叉编译 Linux / Windows / macOS 服务端到 `tmp/build/`
+- `make build-server`：交叉编译 Linux / Windows / macOS 服务端到 `tmp/build/`（注入 `prod` 档位，CLI 控制面默认关闭）
 - `make test`：运行 Go 单测、`test/` 外部黑盒集成测试、单文件行数（≤500）门禁
 - `make build-android` / `make build-flutter`：构建移动端 APK 到 `tmp/build/`
 - `make certs`：重新生成测试证书（注意需同步更新客户端内嵌 CA）
+
+## AI 代理 CLI 控制面
+
+服务端二进制 `range-server` 同时提供 HTTP 控制面（`GET /cli/v1/status`、`POST /cli/v1/invoke`）与同二进制 CLI 客户端，供 AI 代理调用靶场能力（命令：`status`、`health`、`scenarios`、`records`、`records_reset`）；业务端点（`/api/v1/*`、`/ws/*`、gRPC、H5）保持不变。
+
+- **默认开关**：开发构建（`scripts/dev.sh` / `go run`）默认开启；生产构建（`scripts/build-server.sh`、CI 发版流水线注入 `-X dingdong-mobile-range/server/internal/buildinfo.Mode=prod`）默认关闭，可用 `-cli on` 或 `DINGDONG_CLI=1` 显式开启。关闭时 `/cli/v1/*` 返回 `403 cli_disabled`，业务端点仍正常。
+- **本机 / 远程鉴权**：本机回环 `127.0.0.1`/`::1` 免 token；**`-host` 默认 `0.0.0.0`，局域网访问与 Android 模拟器 `10.0.2.2` 都是非回环来源，必须配置 `remoteEnabled` + ≥16 字符 token 并携带 `Authorization: Bearer <token>`**（否则 `401 unauthorized` / `403 forbidden`）。任何带非空 `Origin` 头的控制面请求返回 `403 origin_forbidden`，且不下发 CORS 头。
+- **配置**：优先级 启动参数 > 环境变量 > 配置文件 > 构建默认。YAML（`version: 1`、`enabled`、`remoteEnabled`、`remoteToken`）路径 `-cli-config` > `DINGDONG_CLI_CONFIG` > `<os.UserConfigDir()>/dingdong/mobile-range/cli.yaml`（缺文件用默认）。参数 `-cli auto|on|off`、`-cli-config`、`-cli-token`、`-cli-token-file`、`-cli-remote`（支持 `-cli-remote=false`）；环境变量 `DINGDONG_CLI`、`DINGDONG_CLI_REMOTE`、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_CONFIG`。`remoteEnabled=true` 但 token 去空白长度 <16（或显式 `-cli-remote` 无有效 token）启动报错并 exit 2。
+- **审计与记录**：每次控制面调用（含拒绝）输出 `cli_audit command=... source=local|<IP> ok=... errorCode=... durationMs=...`（不记录 args/body/token）；容量 200 的内存记录环记录非 `/cli/*` 业务请求摘要，`records` 查看、`records_reset` 清空。
+
+```bash
+# 本机开发态
+./tmp/build/range-server status
+./tmp/build/range-server doctor
+./tmp/build/range-server info
+./tmp/build/range-server invoke health
+./tmp/build/range-server records --limit 20
+./tmp/build/range-server request GET /api/v1/health
+./tmp/build/range-server request POST /api/v1/echo --json '{"hello":"dd"}'
+./tmp/build/range-server token
+
+# 远程访问（局域网 / 模拟器 10.0.2.2）：服务端显式开启并配置 token，客户端携带 token
+./tmp/build/range-server -host 0.0.0.0 -cli-remote -cli-token "$TOKEN"
+./tmp/build/range-server status --endpoint http://192.168.31.94:18081 --token "$TOKEN"
+```
+
+CLI 全局参数：`--endpoint/-e`、`--token`、`--token-file`、`--pretty`、`--timeout-ms`（默认 15000）、`--ca`、`--insecure`、`--client-cert`、`--client-key`；环境变量 `DINGDONG_CLI_ENDPOINT`、`DINGDONG_CLI_TOKEN`、`DINGDONG_CLI_TOKEN_FILE`；默认 endpoint `http://127.0.0.1:18081`。成功 stdout 单个 JSON，失败 stderr JSON；退出码 0 成功 / 1 服务端或命令错误 / 2 参数或未知命令 / 3 鉴权或远程拒绝 / 4 连接·发现·超时。详见 [接口契约 §10](doc/dev/ai/contracts.md) 与 [AI 使用速查 §5](doc/usage/ai/01-usage-ai-reference.md)。
 
 ## 文档导航
 
