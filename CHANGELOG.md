@@ -2,7 +2,7 @@
 
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [0.1.0] - 2026-12-26
 
 ### Added
 
@@ -13,10 +13,6 @@
 - **内存请求记录环**：容量 200，记录非 `/cli/*` 业务 HTTP 请求摘要 `{method,path,status,durationMs,timestamp}`，`records` 查询（支持 `limit`）、`records_reset` 清空。
 - 新增 YAML 依赖 `gopkg.in/yaml.v3`（已 `go mod tidy` / `go mod vendor`），补充 `internal/cli/*_test.go`、`internal/httpserver/cli_test.go` 与 `test/cli_test.go`。
 - 文档同步：`AGENTS.md`、`doc/dev/ai/contracts.md`、`doc/dev/ai/01-architecture.md`、`doc/usage/ai/01-usage-ai-reference.md`、`README.md`。
-
-## [0.1.0] - 2026-12-26
-
-### Added
 
 - Go 靶场服务端（`src/server`，HTTP/h2c `:18081`、HTTPS `:18443`、mTLS `:18444`）：基础 HTTP(S)/JSON/表单/上传下载/gzip/deflate/大响应/慢响应/重定向/Cookie/ETag/压缩流，SSE 与 WebSocket（Echo/心跳/Chat/子协议），反抓包对抗（代理痕迹检测、UA 过滤、签名头校验、SSL Pinning 场景），HTTP/2 与 gRPC 场景，Go 单测与 `test/` 外部黑盒集成测试。
 - 三个 Android 客户端：原生 Kotlin OkHttp（`src/client-native-android`）、原生 WebView 套壳（`src/client-webview-android`，支持 SSL 错误开关、注入 fetch、OkHttp 对比）、Flutter（`src/client-flutter`）；iOS 原生预留目录与接口骨架（`src/client-native-ios`）。
