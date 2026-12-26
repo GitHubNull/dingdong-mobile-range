@@ -119,7 +119,7 @@ CLI 全局参数：`--endpoint/-e`、`--token`、`--token-file`、`--pretty`、`
 
 - 触发：推送语义化版本 tag（`v*`），tag 含 `-beta` 等预发布后缀时自动标记为 GitHub **Prerelease**；也可在 Actions 页手动 `workflow_dispatch` 指定已存在的 tag。
 - 流程：先跑 `./scripts/test.sh`（Go 单测、黑盒集成测试、gofmt 与行数门禁），通过后并行构建：
-  - Go 服务端五平台压缩包（`linux/amd64`、`linux/arm64`、`windows/amd64`、`darwin/amd64`、`darwin/arm64`），包内附 `src/shared/certs` 测试证书，解压后运行 `./range-server` 即可；
+  - Go 服务端五平台压缩包（`linux/amd64`、`linux/arm64`、`windows/amd64`、`darwin/amd64`、`darwin/arm64`），包内附 `src/shared/certs` 测试证书，解压后运行 `./range-server` 即可；单二进制同时包含 `/cli/v1/*` 控制面与 CLI 客户端（Release 为 `prod` 构建，控制面默认关闭，需 `-cli on` 或 `DINGDONG_CLI=1` 开启；流水线会对 Linux 生产包执行默认关闭 + `-cli on` + CLI 客户端冒烟）；
   - Native / WebView / Flutter 三个 Android `release` APK（arm64）。
 - APK 签名：仓库配置 `ANDROID_KEYSTORE_BASE64` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_PASSWORD` / `ANDROID_KEY_ALIAS` 四个 Secrets 时用正式 keystore 签名（Gradle 读取各工程根目录 `key.properties`，未配置 Secrets 时自动回落 debug 签名，方便本地直接运行）。`key.properties` 与 `*.keystore` 已被 `.gitignore` 忽略，严禁提交。
 - 版本注入：CI 以 tag 注入 APK `versionName`（Flutter 同时注入 `--build-name` 与 run_number `build-number`），无需手改各客户端默认版本号；产物末尾生成 `SHA256SUMS` 并发布到 GitHub Release。

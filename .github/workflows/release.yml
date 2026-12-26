@@ -98,6 +98,42 @@ jobs:
             (cd tmp/stage && zip -qr "$OLDPWD/dist/${pkg}.zip" "$pkg")
           done
           ls -lh dist
+      - name: 生产包 CLI 冒烟（Linux amd64：默认关闭 + -cli on + CLI 客户端）
+        env:
+          TAG: ${{ needs.guard.outputs.tag }}
+        run: |
+          set -euo pipefail
+          STAGE="$PWD/tmp/stage/range-server-${TAG}-linux-amd64"
+          BIN="$STAGE/range-server"
+          cd "$STAGE"
+          cleanup() {
+            if [ -n "${PID:-}" ]; then kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          "$BIN" -host 127.0.0.1 -http-port 18181 -https-port 18182 -mtls-port 18183 > cli-off.log 2>&1 &
+          PID=$!
+          CODE=""
+          for _ in $(seq 1 40); do
+            CODE=$(curl -s -o cli-off.json -w '%{http_code}' http://127.0.0.1:18181/cli/v1/status || true)
+            [ "$CODE" = "403" ] && break
+            sleep 0.25
+          done
+          test "$CODE" = "403"
+          grep -q 'cli_disabled' cli-off.json
+          kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
+          "$BIN" -host 127.0.0.1 -http-port 18181 -https-port 18182 -mtls-port 18183 -cli on > cli-on.log 2>&1 &
+          PID=$!
+          CODE=""
+          for _ in $(seq 1 40); do
+            CODE=$(curl -s -o cli-on.json -w '%{http_code}' http://127.0.0.1:18181/cli/v1/status || true)
+            [ "$CODE" = "200" ] && break
+            sleep 0.25
+          done
+          test "$CODE" = "200"
+          grep -q 'dingdong-mobile-range' cli-on.json
+          "$BIN" status --endpoint http://127.0.0.1:18181 > cli-client.json
+          grep -q '"cliEnabled":true' cli-client.json
+          echo "MOBILE_RANGE_CLI_SMOKE_OK"
       - uses: actions/upload-artifact@v4
         with: { name: server-bins, path: dist/*.zip, if-no-files-found: error }
 
@@ -217,6 +253,13 @@ jobs:
             if [ "$PRERELEASE" = "true" ]; then echo "> 预览版本（Prerelease），供叮咚抓包联调测试使用。"; echo ""; fi
             echo "### 产物说明"
             echo "- \`range-server-*.zip\`：Go 靶场服务端（HTTP :18081 / HTTPS :18443 / mTLS :18444），解压后目录内运行 \`./range-server\` 即可自动找到内置测试证书 \`src/shared/certs\`，也可显式传 \`-cert-dir\`。"
+            echo ""
+            echo "### AI 代理 CLI 控制面"
+            echo "- 同一个 \`range-server\` 二进制同时提供 \`/cli/v1/status|invoke\` 控制面与 CLI 客户端（\`doctor\`/\`status\`/\`scenarios\`/\`records\`/\`records_reset\`/\`request\`/\`invoke\`/\`token\` 等子命令），回环免 token。"
+            echo "- Release 为 \`prod\` 构建，控制面默认关闭（\`/cli/v1/*\` 返回 \`403 cli_disabled\`）；使用 \`-cli on\` 或 \`DINGDONG_CLI=1\` 显式开启。"
+            echo "- 远程调用需 \`-cli-remote\` 并配置 ≥16 字符 token（\`-cli-token\` / \`-cli-token-file\` / \`DINGDONG_CLI_TOKEN\`），客户端使用 \`--token\` / \`--token-file\`；详见 README「AI 代理 CLI 控制面」与 \`doc/usage/ai/01-usage-ai-reference.md\`。"
+            echo ""
+            echo "### 其他产物说明"
             echo "- \`dd-range-native-android-*.apk\`：原生 Kotlin (OkHttp) 客户端 release 包。"
             echo "- \`dd-range-webview-android-*.apk\`：WebView 套壳客户端 release 包（代理跟随系统 http_proxy）。"
             echo "- \`dd-range-flutter-android-*.apk\`：Flutter 客户端 release 包（arm64）。"
