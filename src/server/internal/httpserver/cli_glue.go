@@ -25,6 +25,10 @@ func newCLIServer(cfg cli.Config, records *cli.RecordRing) *cli.Server {
 				return map[string]any{"ok": true, "scenarios": scenarioCatalog()}, nil
 			},
 		},
+		Catalog: []cli.Capability{
+			{Name: "health", Category: "core", Summary: "健康检查（同 /api/v1/health）", ArgsExample: "{}"},
+			{Name: "scenarios", Category: "core", Summary: "端点/场景目录（回显/上传/SSE/HTTP2/反抓包等）", ArgsExample: "{}"},
+		},
 	})
 }
 
